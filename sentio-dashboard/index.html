@@ -296,7 +296,7 @@ async function connectBLE(){
   log('Loading Meshtastic library\u2026');
   let lib;
   try{
-    lib=await import('./meshtastic-bundle.js');
+    lib=await import('./meshtastic-bundle.js?t='+Date.now());
   }catch(e){log('Library load failed: '+e.message);return;}
   try{
     log('Pick your node in the Bluetooth dialog (PIN if asked: 123456)\u2026');
