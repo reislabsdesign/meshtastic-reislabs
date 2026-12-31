@@ -136,6 +136,7 @@ const telem=[], scans=[];
 const seenBssids=new Set();
 const nodes=new Map();                        // id -> {name,lat,lon,last,self}
 let source=null, demoTimer=null, map=null, heat=null, trackLine=null, youMarker=null;
+let bleDevice=null, blePoll=null, bleMyNum=null;
 const nodeMarkers=new Map(); let rings=[];
 const $=id=>document.getElementById(id);
 const fmtTime=d=>d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -290,17 +291,47 @@ function clearData(){telem.length=0;scans.length=0;seenBssids.clear();nodes.clea
 
 // ---------- bluetooth ----------
 async function connectBLE(){
-  if(!navigator.bluetooth){log('Bluetooth not available here. Open this page in Chrome over https (e.g. GitHub Pages) \u2014 the embedded preview blocks device access.');return;}
-  log('Loading Bluetooth library\u2026');
-  try{const mod=await import('https://cdn.jsdelivr.net/npm/@meshtastic/js/+esm');stopDemo();setSource('ble');window.__mesh=mod;
-    log('Library loaded. Live wiring (node list + telemetry stream) is finalized once hosted \u2014 see the note below.');}
-  catch(e){log('Bluetooth/library error: '+e.message+'  (needs a hosted https page in Chrome).');}
+  if(!navigator.bluetooth){log('Web Bluetooth not available. Open the hosted https page in Chrome on Android or desktop.');return;}
+  if(blePoll){clearInterval(blePoll);blePoll=null;}
+  log('Loading Meshtastic library\u2026');
+  let core,tbt;
+  try{
+    core=await import('https://cdn.jsdelivr.net/npm/@meshtastic/core@2.6.7/+esm');
+    tbt=await import('https://cdn.jsdelivr.net/npm/@meshtastic/transport-web-bluetooth@0.1.5/+esm');
+  }catch(e){log('Library load failed: '+e.message);return;}
+  try{
+    log('Pick your node in the Bluetooth dialog (PIN if asked: 123456)\u2026');
+    const transport=await tbt.TransportWebBluetooth.create();
+    const dev=new core.MeshDevice(transport); bleDevice=dev;
+    stopDemo(); clearData(); setSource('ble');
+    dev.events.onMyNodeInfo.subscribe(m=>{bleMyNum=m.myNodeNum;});
+    dev.events.onNodeInfoPacket.subscribe(ni=>{
+      const sn=ni.user&&ni.user.shortName?ni.user.shortName:('!'+(ni.num>>>0).toString(16)).slice(-4);
+      const hp=ni.position&&ni.position.latitudeI;
+      upsertNode(String(ni.num),{name:sn,lat:hp?ni.position.latitudeI/1e7:null,lon:hp?ni.position.longitudeI/1e7:null,last:new Date(),self:ni.num===bleMyNum});
+    });
+    dev.events.onPositionPacket.subscribe(p=>{
+      if(p.data&&p.data.latitudeI){const n=nodes.get(String(p.from));if(n){n.lat=p.data.latitudeI/1e7;n.lon=p.data.longitudeI/1e7;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}
+    });
+    dev.events.onMessagePacket.subscribe(p=>{try{parseMessage(p.data);}catch(e){}});
+    log('Connecting \u2014 configuring\u2026');
+    await dev.configure();
+    log('Connected. Polling nodes for telemetry every 10s\u2026');
+    let scanTurn=false,idx=0;
+    blePoll=setInterval(()=>{
+      const names=[...new Set([...nodes.values()].map(n=>n.name).filter(Boolean))];
+      if(!names.length)return;
+      const name=names[idx%names.length];
+      dev.sendText(name+(scanTurn?' scan':' data')).catch(()=>{});
+      scanTurn=!scanTurn; if(!scanTurn)idx++;
+    },10000);
+  }catch(e){log('Bluetooth error: '+e.message);}
 }
 
 // ---------- wires ----------
 addEventListener('DOMContentLoaded',()=>{try{initMap();}catch(e){log('Map load issue: '+e.message);}refreshNodes();});
 $('demoBtn').onclick=()=>demoTimer?stopDemo():startDemo();
-$('clearBtn').onclick=()=>{stopDemo();clearData();setSource(null);log('Cleared.');};
+$('clearBtn').onclick=()=>{stopDemo();if(blePoll){clearInterval(blePoll);blePoll=null;}clearData();setSource(null);log('Cleared.');};
 $('btBtn').onclick=connectBLE;
 $('telemFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadTelemCSV(r.result);setSource('csv');log('Loaded '+n+' telemetry rows from '+f.name+'.');};r.readAsText(f);};
 $('rfFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadRfCSV(r.result);setSource('csv');log('Loaded '+n+' RF scans from '+f.name+'.');};r.readAsText(f);};
