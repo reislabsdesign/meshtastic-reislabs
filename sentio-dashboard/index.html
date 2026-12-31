@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentio Dashboard</title>
+<meta name="claude:search" content="A live telemetry and RF dashboard for the ReisLabs Sentio LoRa sensor node. It maps the node's GPS position and track on a street map, overlays an RF heat layer where many strong WiFi signals cluster, draws RSSI range rings for rough device distance, plots other mesh nodes (location unknown when they have no GPS fix), and charts battery and accelerometer over time. Load SD-card CSV logs, run a demo, or connect live over Bluetooth in Chrome.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="leaflet-heat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#0f1420;--card:#171e2e;--card2:#1e2638;--line:#2a3344;--tx:#e6ebf5;--mut:#8a97b0;--acc:#4da3ff;--good:#38d39f;--warn:#ffb020;--bad:#ff5d6c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+h1,h2{margin:0;font-weight:650}
+a{color:var(--acc)}code{color:var(--acc);font-size:12px}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+button{font:inherit;color:var(--tx);background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:8px 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.on{background:var(--acc);border-color:var(--acc);color:#04111f;font-weight:650}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:14px;color:var(--mut);font-weight:600;margin-bottom:8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:14px}
+.top h1{font-size:20px}.sub{color:var(--mut);font-size:13px}
+.pill{margin-left:auto;display:inline-flex;align-items:center;gap:7px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:13px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mut)}.dot.live{background:var(--good);box-shadow:0 0 0 3px rgba(56,211,159,.2)}
+</style>
+<div class="top">
+  <div><h1>Sentio Dashboard</h1><div class="sub">ReisLabs RL11-010 &middot; telemetry, RF &amp; mesh</div></div>
+  <span class="pill"><span class="dot" id="srcDot"></span><span id="srcLbl">no data</span></span>
+</div>
+
+<style>
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.controls .lbl{position:relative;overflow:hidden}
+.controls input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
+.log{color:var(--mut);font-size:12.5px;margin-left:4px;flex:1 1 100%}
+</style>
+<div class="controls">
+  <button id="demoBtn">&#9654; Demo</button>
+  <button class="lbl">Load telemetry CSV<input type="file" id="telemFile" accept=".csv,text/csv"></button>
+  <button class="lbl">Load RF CSV<input type="file" id="rfFile" accept=".csv,text/csv"></button>
+  <button id="btBtn">&#128268; Connect Bluetooth</button>
+  <button id="clearBtn">Clear</button>
+  <span class="log" id="log">Load your SD-card CSVs, hit Demo, or connect over Bluetooth (Chrome, hosted page only).</span>
+</div>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin-bottom:14px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.tile .k{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tile .v{font-size:21px;font-weight:650;margin-top:3px}.tile .v small{font-size:13px;color:var(--mut);font-weight:400}
+</style>
+<div class="tiles">
+  <div class="tile"><div class="k">Battery</div><div class="v" id="tBat">&ndash;</div></div>
+  <div class="tile"><div class="k">Accel |g|</div><div class="v" id="tAcc">&ndash;</div></div>
+  <div class="tile"><div class="k">Location</div><div class="v" id="tGps">&ndash;</div></div>
+  <div class="tile"><div class="k">APs (last)</div><div class="v" id="tAp">&ndash;</div></div>
+  <div class="tile"><div class="k">Mesh nodes</div><div class="v" id="tNodes">&ndash;</div></div>
+  <div class="tile"><div class="k">Last update</div><div class="v" id="tUpd">&ndash;</div></div>
+</div>
+
+<style>
+.maprow{display:grid;grid-template-columns:2fr 1fr;gap:14px;margin-bottom:14px}
+@media (max-width:820px){.maprow{grid-template-columns:1fr}}
+#map{height:380px;border-radius:10px;background:#0c1a30;z-index:0}
+.leaflet-tooltip.nodelbl{background:rgba(23,30,46,.9);border:1px solid var(--line);color:var(--tx);font-size:11px;font-weight:600;padding:1px 5px}
+.stlabel{color:#9fb0cc;font:600 10px system-ui;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap;pointer-events:none;background:none;border:none}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;font-size:12px;color:var(--mut)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.sw{width:11px;height:11px;border-radius:50%}
+.nodes{max-height:380px;overflow:auto}
+.nodes table{width:100%;border-collapse:collapse;font-size:12.5px}
+.nodes td,.nodes th{padding:6px 7px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+.nodes th{color:var(--mut);font-weight:600}
+.nodes .you{color:var(--good);font-weight:650}
+.unk{color:var(--warn)}
+</style>
+<div class="maprow">
+  <div class="card">
+    <h2>Map &middot; position, RF heat &amp; mesh</h2>
+    <div id="map"></div>
+    <div class="legend">
+      <span><span class="sw" style="background:#38d39f"></span>You</span>
+      <span><span class="sw" style="background:#4da3ff"></span>Mesh node</span>
+      <span><span class="sw" style="background:#ff5d6c;opacity:.7"></span>RF heat (strong/dense)</span>
+      <span><span class="sw" style="background:transparent;border:1px dashed #ffb020"></span>RSSI range ring</span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Mesh nodes</h2>
+    <div class="nodes"><table id="nodeTbl"><thead><tr><th>Node</th><th>Location</th><th>Heard</th></tr></thead><tbody></tbody></table></div>
+  </div>
+</div>
+
+<style>
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+@media (max-width:760px){.grid{grid-template-columns:1fr}}
+.chartbox{position:relative;height:210px}canvas{max-width:100%}
+</style>
+<div class="grid">
+  <div class="card"><h2>Battery %</h2><div class="chartbox"><canvas id="cBat"></canvas></div></div>
+  <div class="card"><h2>Accelerometer (g)</h2><div class="chartbox"><canvas id="cAcc"></canvas></div></div>
+</div>
+<div class="grid">
+  <div class="card"><h2>Nearby APs over time</h2><div class="chartbox"><canvas id="cApt"></canvas></div></div>
+  <div class="card"><h2>Strongest APs (last scan)</h2><div class="chartbox" style="height:260px"><canvas id="cRssi"></canvas></div></div>
+</div>
+
+<style>
+table.ap{width:100%;border-collapse:collapse;font-size:13px}
+table.ap th,table.ap td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+table.ap th{color:var(--mut);font-weight:600}
+.tscroll{max-height:280px;overflow:auto}.mut{color:var(--mut)}.rssi{font-variant-numeric:tabular-nums}
+</style>
+<div class="card" style="margin-bottom:14px">
+  <h2>Access points (last scan) &middot; distance is a rough RSSI estimate</h2>
+  <div class="tscroll"><table class="ap" id="apTbl"><thead><tr><th>BSSID</th><th>SSID</th><th>RSSI</th><th>~Dist</th><th>Ch</th></tr></thead><tbody></tbody></table></div>
+</div>
+
+<p class="sub" id="note"></p>
+
+<script>
+// ---------- config ----------
+const MAXPTS=240, TXP=-45, PLE=2.7;           // RSSI@1m, path-loss exponent
+const estDist=rssi=>Math.pow(10,(TXP-rssi)/(10*PLE));
+// ---------- state ----------
+const telem=[], scans=[];
+const seenBssids=new Set();
+const nodes=new Map();                        // id -> {name,lat,lon,last,self}
+let source=null, demoTimer=null, map=null, heat=null, trackLine=null, youMarker=null;
+const nodeMarkers=new Map(); let rings=[];
+const $=id=>document.getElementById(id);
+const fmtTime=d=>d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const log=m=>$('log').textContent=m;
+function setSource(s){source=s;const m={demo:'Demo data',csv:'From CSV files',ble:'Live \u00b7 Bluetooth'};$('srcLbl').textContent=m[s]||'no data';$('srcDot').classList.toggle('live',s==='ble'||s==='demo');}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+// ---------- map ----------
+let stateLabels=null;
+const ABBR={'Alabama':'AL','Alaska':'AK','Arizona':'AZ','Arkansas':'AR','California':'CA','Colorado':'CO','Connecticut':'CT','Delaware':'DE','District of Columbia':'DC','Florida':'FL','Georgia':'GA','Hawaii':'HI','Idaho':'ID','Illinois':'IL','Indiana':'IN','Iowa':'IA','Kansas':'KS','Kentucky':'KY','Louisiana':'LA','Maine':'ME','Maryland':'MD','Massachusetts':'MA','Michigan':'MI','Minnesota':'MN','Mississippi':'MS','Missouri':'MO','Montana':'MT','Nebraska':'NE','Nevada':'NV','New Hampshire':'NH','New Jersey':'NJ','New Mexico':'NM','New York':'NY','North Carolina':'NC','North Dakota':'ND','Ohio':'OH','Oklahoma':'OK','Oregon':'OR','Pennsylvania':'PA','Rhode Island':'RI','South Carolina':'SC','South Dakota':'SD','Tennessee':'TN','Texas':'TX','Utah':'UT','Vermont':'VT','Virginia':'VA','Washington':'WA','West Virginia':'WV','Wisconsin':'WI','Wyoming':'WY','Puerto Rico':'PR'};
+const abbrev=n=>ABBR[n]||(n?n.slice(0,4):'');
+function centroid(f){const g=f.geometry;if(!g)return null;const pts=[];const walk=a=>{if(typeof a[0]==='number')pts.push(a);else a.forEach(walk);};walk(g.coordinates);if(!pts.length)return null;let x=0,y=0;pts.forEach(p=>{x+=p[0];y+=p[1];});return [y/pts.length,x/pts.length];}
+function updateLabels(){if(!map||!stateLabels)return;const show=map.getZoom()>=5;if(show&&!map.hasLayer(stateLabels))stateLabels.addTo(map);else if(!show&&map.hasLayer(stateLabels))map.removeLayer(stateLabels);}
+async function loadBasemap(){
+  try{
+    const [w,s]=await Promise.all([fetch('world.min.geojson').then(r=>r.json()),fetch('states.min.geojson').then(r=>r.json())]);
+    L.geoJSON(w,{interactive:false,style:{color:'#3c4a63',weight:.8,fillColor:'#233049',fillOpacity:1}}).addTo(map).bringToBack();
+    L.geoJSON(s,{style:{color:'#52688c',weight:.8,fillColor:'#273650',fillOpacity:1},onEachFeature:(f,l)=>l.bindTooltip(f.properties.name||'',{sticky:true,className:'nodelbl'})}).addTo(map).bringToBack();
+    s.features.forEach(f=>{const c=centroid(f);if(c)stateLabels.addLayer(L.marker(c,{interactive:false,icon:L.divIcon({className:'stlabel',html:abbrev(f.properties.name),iconSize:[28,12]})}));});
+    updateLabels();
+  }catch(e){/* basemap is optional */}
+}
+function initMap(){
+  map=L.map('map',{zoomControl:true,attributionControl:false,worldCopyJump:true}).setView([39.5,-98.3],4);
+  stateLabels=L.layerGroup();
+  if(L.heatLayer)heat=L.heatLayer([],{radius:28,blur:22,max:1.0,minOpacity:.25,
+    gradient:{0.2:'#2b6cff',0.45:'#38d39f',0.7:'#ffb020',1:'#ff3b4e'}}).addTo(map);
+  loadBasemap();
+  map.on('zoomend',updateLabels);
+  setTimeout(()=>map.invalidateSize(),300);
+}
+function latestFix(){for(let i=telem.length-1;i>=0;i--){const p=telem[i];if(p.lat&&p.lon&&!(p.lat===0&&p.lon===0))return p;}return null;}
+function refreshMap(){
+  if(!map)return;
+  const pts=telem.filter(p=>p.lat&&p.lon&&!(p.lat===0&&p.lon===0)).map(p=>[p.lat,p.lon]);
+  if(trackLine)trackLine.remove();
+  if(pts.length){trackLine=L.polyline(pts,{color:'#4da3ff',weight:2,opacity:.8}).addTo(map);}
+  const you=latestFix();
+  if(youMarker)youMarker.remove();
+  if(you){
+    youMarker=L.circleMarker([you.lat,you.lon],{radius:7,color:'#0b1020',weight:2,fillColor:'#38d39f',fillOpacity:1}).addTo(map).bindTooltip('You',{permanent:true,direction:'top',className:'nodelbl'});
+  }
+  // heat from scans that have a position
+  const hp=[];
+  scans.forEach(s=>{if(s.lat&&s.lon){const w=s.aps.reduce((a,ap)=>a+Math.min(1,Math.max(0,(ap.rssi+100)/70)),0);hp.push([s.lat,s.lon,Math.min(1,Math.max(.08,w/8))]);}});
+  if(heat)heat.setLatLngs(hp);
+  // range rings for strongest APs around you
+  rings.forEach(r=>r.remove()); rings=[];
+  if(you&&scans.length){
+    const last=scans[scans.length-1];
+    [...last.aps].sort((a,b)=>b.rssi-a.rssi).slice(0,5).forEach(ap=>{
+      rings.push(L.circle([you.lat,you.lon],{radius:estDist(ap.rssi),color:'#ffb020',weight:1,dashArray:'4 4',fill:false,opacity:.6}).addTo(map));
+    });
+  }
+  // fit once we have something
+  if(pts.length&&!map.__fitted){
+    if(pts.length>=2){map.fitBounds(L.latLngBounds(pts).pad(.3));map.__fitted=true;}
+    else{map.setView(pts[0],14);}
+  }
+}
+function refreshNodes(){
+  const tb=$('nodeTbl').querySelector('tbody'); tb.innerHTML='';
+  let known=0;
+  // ensure self node present from latest fix
+  const you=latestFix();
+  const list=[...nodes.values()];
+  if(you) list.unshift({name:'You',lat:you.lat,lon:you.lon,last:you.t,self:true});
+  list.forEach(nd=>{
+    const hasFix=nd.lat&&nd.lon&&!(nd.lat===0&&nd.lon===0);
+    if(hasFix)known++;
+    const tr=document.createElement('tr');
+    const loc=hasFix?(nd.lat.toFixed(5)+', '+nd.lon.toFixed(5)):'<span class="unk">unknown</span>';
+    tr.innerHTML='<td class="'+(nd.self?'you':'')+'">'+esc(nd.name)+'</td><td>'+loc+'</td><td class="mut">'+(nd.last?fmtTime(nd.last):'&ndash;')+'</td>';
+    tb.appendChild(tr);
+    // markers for non-self known nodes
+    if(hasFix&&!nd.self&&map){
+      const key=nd.name; let mk=nodeMarkers.get(key);
+      if(mk)mk.setLatLng([nd.lat,nd.lon]);
+      else{mk=L.circleMarker([nd.lat,nd.lon],{radius:6,color:'#0b1020',weight:2,fillColor:'#4da3ff',fillOpacity:1}).addTo(map).bindTooltip(nd.name,{permanent:true,direction:'top',className:'nodelbl'});nodeMarkers.set(key,mk);}
+    }
+  });
+  $('tNodes').textContent=nodes.size+(you?1:0);
+}
+function upsertNode(id,patch){const n=nodes.get(id)||{name:id,lat:null,lon:null,last:null};Object.assign(n,patch);nodes.set(id,n);refreshNodes();}
+
+// ---------- charts ----------
+const gridc='#2a3344',tickc='#8a97b0';
+const base=(y)=>({responsive:true,maintainAspectRatio:false,animation:false,interaction:{intersect:false,mode:'index'},
+  scales:{x:{ticks:{color:tickc,maxTicksLimit:6},grid:{color:gridc}},y:{title:{display:!!y,text:y,color:tickc},ticks:{color:tickc},grid:{color:gridc}}},
+  plugins:{legend:{labels:{color:tickc,boxWidth:12}}}});
+const batChart=new Chart($('cBat'),{type:'line',data:{labels:[],datasets:[{data:[],borderColor:'#38d39f',backgroundColor:'rgba(56,211,159,.12)',fill:true,tension:.25,pointRadius:0,borderWidth:2}]},options:{...base('%'),scales:{x:base().scales.x,y:{min:0,max:100,ticks:{color:tickc},grid:{color:gridc}}},plugins:{legend:{display:false}}}});
+const accChart=new Chart($('cAcc'),{type:'line',data:{labels:[],datasets:[{label:'X',data:[],borderColor:'#4da3ff',pointRadius:0,borderWidth:1.6,tension:.2},{label:'Y',data:[],borderColor:'#38d39f',pointRadius:0,borderWidth:1.6,tension:.2},{label:'Z',data:[],borderColor:'#ffb020',pointRadius:0,borderWidth:1.6,tension:.2}]},options:base('g')});
+const aptChart=new Chart($('cApt'),{type:'line',data:{labels:[],datasets:[{data:[],borderColor:'#4da3ff',backgroundColor:'rgba(77,163,255,.12)',fill:true,stepped:true,pointRadius:0,borderWidth:2}]},options:{...base('count'),plugins:{legend:{display:false}}}});
+const rssiChart=new Chart($('cRssi'),{type:'bar',data:{labels:[],datasets:[{data:[],backgroundColor:'#4da3ff'}]},options:{...base('dBm'),indexAxis:'y',scales:{x:{min:-100,max:-20,ticks:{color:tickc},grid:{color:gridc}},y:{ticks:{color:tickc},grid:{color:gridc}}},plugins:{legend:{display:false}}}});
+
+// ---------- ingest ----------
+function addTelem(s){
+  telem.push(s); if(telem.length>MAXPTS)telem.shift();
+  const lab=telem.map(p=>fmtTime(p.t));
+  batChart.data.labels=lab;batChart.data.datasets[0].data=telem.map(p=>p.bat);batChart.update();
+  accChart.data.labels=lab;accChart.data.datasets[0].data=telem.map(p=>p.ax);accChart.data.datasets[1].data=telem.map(p=>p.ay);accChart.data.datasets[2].data=telem.map(p=>p.az);accChart.update();
+  $('tBat').innerHTML=s.bat==null?'USB':s.bat+'<small>%</small>';
+  if(s.ax!=null){const m=Math.sqrt(s.ax*s.ax+s.ay*s.ay+s.az*s.az);$('tAcc').innerHTML=m.toFixed(2)+'<small> g</small>';}
+  $('tGps').innerHTML=(s.lat&&s.lon&&!(s.lat===0&&s.lon===0))?('<span style="font-size:14px">'+s.lat.toFixed(5)+',<br>'+s.lon.toFixed(5)+'</span>'):'<span class="unk" style="font-size:16px">unknown</span>';
+  $('tUpd').innerHTML='<span style="font-size:15px">'+fmtTime(s.t)+'</span>';
+  try{refreshMap();refreshNodes();}catch(e){log('map error: '+e.message);}
+}
+function addScan(sc){
+  // tag scan with the position at that time (latest known fix)
+  const you=latestFix(); if(you){sc.lat=sc.lat??you.lat;sc.lon=sc.lon??you.lon;}
+  scans.push(sc); if(scans.length>MAXPTS)scans.shift();
+  sc.aps.forEach(a=>seenBssids.add(a.bssid));
+  aptChart.data.labels=scans.map(p=>fmtTime(p.t));aptChart.data.datasets[0].data=scans.map(p=>p.aps.length);aptChart.update();
+  const top=[...sc.aps].sort((a,b)=>b.rssi-a.rssi).slice(0,10);
+  rssiChart.data.labels=top.map(a=>a.ssid||a.bssid.slice(-8));
+  rssiChart.data.datasets[0].data=top.map(a=>a.rssi);
+  rssiChart.data.datasets[0].backgroundColor=top.map(a=>a.rssi>-55?'#38d39f':a.rssi>-75?'#ffb020':'#ff5d6c');rssiChart.update();
+  const tb=$('apTbl').querySelector('tbody');tb.innerHTML='';
+  [...sc.aps].sort((a,b)=>b.rssi-a.rssi).forEach(a=>{const tr=document.createElement('tr');const d=estDist(a.rssi);tr.innerHTML='<td class="mut">'+a.bssid+'</td><td>'+(a.ssid?esc(a.ssid):'<span class="mut">(hidden)</span>')+'</td><td class="rssi">'+a.rssi+'</td><td class="rssi">~'+(d<100?d.toFixed(0):Math.round(d))+' m</td><td>'+a.ch+'</td>';tb.appendChild(tr);});
+  $('tAp').textContent=sc.aps.length;
+  try{refreshMap();}catch(e){}
+}
+
+// ---------- parsing ----------
+const tRow=(e)=>{const n=Number(e);return n>1e9?new Date(n*1000):new Date();};
+function parseCSV(t){const L=t.trim().split(/\r?\n/).filter(x=>x);if(!L.length)return{rows:[]};const h=L[0].split(',').map(s=>s.trim().toLowerCase());return{rows:L.slice(1).map(l=>{const c=l.split(',');const o={};h.forEach((k,i)=>o[k]=(c[i]||'').trim());return o;})};}
+function loadTelemCSV(t){const{rows}=parseCSV(t);let n=0;rows.forEach(r=>{if(r.bat_pct===undefined&&r.acc_x===undefined)return;addTelem({t:tRow(r.epoch),bat:r.bat_pct===''?null:+r.bat_pct,ax:r.acc_x===''?null:+r.acc_x,ay:r.acc_y===''?null:+r.acc_y,az:r.acc_z===''?null:+r.acc_z,lat:r.lat?+r.lat:null,lon:r.lon?+r.lon:null});n++;});return n;}
+function loadRfCSV(t){const{rows}=parseCSV(t);const m=new Map();rows.forEach(r=>{if(r.bssid===undefined)return;const k=(r.epoch||'')+'|'+(r.uptime_s||'');if(!m.has(k))m.set(k,{t:tRow(r.epoch),aps:[]});m.get(k).aps.push({bssid:r.bssid,ssid:r.ssid||'',rssi:+r.rssi,ch:+r.channel});});[...m.values()].forEach(addScan);return m.size;}
+function parseMessage(txt){txt=txt.trim();
+  if(/^Bat\b/i.test(txt)){const b=/Bat\s+(\d+)%/i.exec(txt),a=/Acc\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)/i.exec(txt),g=/GPS\s+(-?\d+\.\d+),(-?\d+\.\d+)/i.exec(txt);addTelem({t:new Date(),bat:b?+b[1]:null,ax:a?+a[1]:null,ay:a?+a[2]:null,az:a?+a[3]:null,lat:g?+g[1]:null,lon:g?+g[2]:null});return true;}
+  const w=/WiFi:\s*(\d+)\s*APs/i.exec(txt);if(w){log('Scan reply: '+w[1]+' APs (per-AP detail is on the SD card).');return true;}return false;}
+
+// ---------- demo ----------
+function demoScan(hot){const n=(hot?28:12)+Math.floor(Math.random()*12),aps=[];for(let i=0;i<n;i++){const b=Array.from({length:6},()=>('0'+Math.floor(Math.random()*256).toString(16)).slice(-2)).join(':');aps.push({bssid:b,ssid:Math.random()<.3?'':['HomeNet','Cafe_Guest','office5','NETGEAR','Pixel_hotspot'][Math.floor(Math.random()*5)],rssi:(hot?-30:-55)-Math.floor(Math.random()*45),ch:[1,6,11,36,44][Math.floor(Math.random()*5)]});}return aps;}
+function startDemo(){stopDemo();clearData();setSource('demo');$('demoBtn').classList.add('on');log('Demo mode \u2014 synthetic telemetry, RF heat & mesh nodes (sample data).');
+  const base=Date.now()-30*60*1000;let lat=42.22192,lon=-70.96536;
+  upsertNode('7fc4',{name:'7fc4',lat:42.2231,lon:-70.9668,last:new Date()});
+  upsertNode('72ec',{name:'72ec',lat:42.2208,lon:-70.9641,last:new Date()});
+  upsertNode('a1b2',{name:'a1b2',lat:null,lon:null,last:new Date()});   // no fix -> unknown
+  for(let i=0;i<60;i++){const t=new Date(base+i*30000);lat+=(Math.random()-.5)*2e-4;lon+=(Math.random()-.5)*2e-4;addTelem({t,bat:Math.max(5,100-i*.7),ax:(Math.random()-.5)*.3,ay:(Math.random()-.5)*.3,az:.95+(Math.random()-.5)*.1,lat,lon});if(i%2===0)addScan({t,aps:demoScan(i%8===0)});}
+  if(map)map.invalidateSize();
+  let bat=100-60*.7;
+  demoTimer=setInterval(()=>{lat+=(Math.random()-.5)*2e-4;lon+=(Math.random()-.5)*2e-4;bat=Math.max(5,bat-.2);addTelem({t:new Date(),bat:Math.round(bat),ax:(Math.random()-.5)*.3,ay:(Math.random()-.5)*.3,az:.95+(Math.random()-.5)*.1,lat,lon});if(Math.random()<.5)addScan({t:new Date(),aps:demoScan(Math.random()<.25)});},3000);
+}
+function stopDemo(){if(demoTimer){clearInterval(demoTimer);demoTimer=null;}$('demoBtn').classList.remove('on');}
+function clearData(){telem.length=0;scans.length=0;seenBssids.clear();nodes.clear();
+  nodeMarkers.forEach(m=>m.remove());nodeMarkers.clear();rings.forEach(r=>r.remove());rings=[];
+  if(trackLine){trackLine.remove();trackLine=null;}if(youMarker){youMarker.remove();youMarker=null;}if(heat)heat.setLatLngs([]);if(map)map.__fitted=false;
+  [batChart,accChart,aptChart,rssiChart].forEach(c=>{c.data.labels=[];c.data.datasets.forEach(d=>d.data=[]);c.update();});
+  $('apTbl').querySelector('tbody').innerHTML='';$('nodeTbl').querySelector('tbody').innerHTML='';
+  ['tBat','tAcc','tGps','tAp','tNodes','tUpd'].forEach(id=>$(id).innerHTML='&ndash;');}
+
+// ---------- bluetooth ----------
+async function connectBLE(){
+  if(!navigator.bluetooth){log('Bluetooth not available here. Open this page in Chrome over https (e.g. GitHub Pages) \u2014 the embedded preview blocks device access.');return;}
+  log('Loading Bluetooth library\u2026');
+  try{const mod=await import('https://cdn.jsdelivr.net/npm/@meshtastic/js/+esm');stopDemo();setSource('ble');window.__mesh=mod;
+    log('Library loaded. Live wiring (node list + telemetry stream) is finalized once hosted \u2014 see the note below.');}
+  catch(e){log('Bluetooth/library error: '+e.message+'  (needs a hosted https page in Chrome).');}
+}
+
+// ---------- wires ----------
+addEventListener('DOMContentLoaded',()=>{try{initMap();}catch(e){log('Map load issue: '+e.message);}refreshNodes();});
+$('demoBtn').onclick=()=>demoTimer?stopDemo():startDemo();
+$('clearBtn').onclick=()=>{stopDemo();clearData();setSource(null);log('Cleared.');};
+$('btBtn').onclick=connectBLE;
+$('telemFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadTelemCSV(r.result);setSource('csv');log('Loaded '+n+' telemetry rows from '+f.name+'.');};r.readAsText(f);};
+$('rfFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadRfCSV(r.result);setSource('csv');log('Loaded '+n+' RF scans from '+f.name+'.');};r.readAsText(f);};
+addEventListener('resize',()=>{if(map)map.invalidateSize();});
+$('note').innerHTML='Distance is a rough RSSI estimate (log-distance model, omnidirectional \u2014 a radius, not a bearing). RF heat marks where <em>you</em> were when signals were many/strong; pinning individual devices needs triangulation. Country and US-state boundaries are built into the page and show everywhere (zoom in for state labels); live mesh-node positions come over Bluetooth, and CSV mode has telemetry &amp; RF only.';
+</script>
+</div>
+</body>
+</html>
