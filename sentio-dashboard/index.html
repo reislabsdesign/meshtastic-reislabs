@@ -165,8 +165,9 @@ function initMap(){
   // real street tiles (work on the hosted https page; blocked only in the in-chat preview)
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(map);
   stateLabels=L.layerGroup();
-  if(L.heatLayer)heat=L.heatLayer([],{radius:28,blur:22,max:1.0,minOpacity:.25,
+  if(L.heatLayer)heat=L.heatLayer([],{radius:45,blur:30,max:1.0,minOpacity:.5,
     gradient:{0.2:'#2b6cff',0.45:'#38d39f',0.7:'#ffb020',1:'#ff3b4e'}}).addTo(map);
+  else log('Heat plugin did not load (leaflet-heat.js missing).');
   loadBasemap();
   map.on('zoomend',updateLabels);
   setTimeout(()=>map.invalidateSize(),300);
@@ -206,8 +207,9 @@ function refreshNodes(){
   let known=0;
   // ensure self node present from latest fix
   const you=latestFix();
-  const list=[...nodes.values()];
-  if(you) list.unshift({name:'You',lat:you.lat,lon:you.lon,last:you.t,self:true});
+  const selfNode=[...nodes.values()].find(n=>n.self);
+  const list=[...nodes.values()].filter(n=>!n.self);   // the connected node is shown once, as "You" below
+  if(you) list.unshift({name:'You'+(selfNode?' \u00b7 '+selfNode.name:''),lat:you.lat,lon:you.lon,last:you.t,self:true});
   list.forEach(nd=>{
     const hasFix=okLL(nd.lat,nd.lon);
     if(hasFix)known++;
@@ -222,7 +224,7 @@ function refreshNodes(){
       else{mk=L.circleMarker([nd.lat,nd.lon],{radius:6,color:'#0b1020',weight:2,fillColor:'#4da3ff',fillOpacity:1}).addTo(map).bindTooltip(nd.name,{permanent:true,direction:'top',className:'nodelbl'});nodeMarkers.set(key,mk);}
     }
   });
-  $('tNodes').textContent=nodes.size+(you?1:0);
+  $('tNodes').textContent=nodes.size;
 }
 function upsertNode(id,patch){const n=nodes.get(id)||{name:id,lat:null,lon:null,last:null};Object.assign(n,patch);nodes.set(id,n);refreshNodes();}
 
@@ -303,8 +305,9 @@ function wireDevice(dev){
     const sn=ni.user&&ni.user.shortName?ni.user.shortName:('!'+(ni.num>>>0).toString(16)).slice(-4);
     const la=ni.position&&Number.isFinite(ni.position.latitudeI)?ni.position.latitudeI/1e7:null;
     const lo=ni.position&&Number.isFinite(ni.position.longitudeI)?ni.position.longitudeI/1e7:null;
-    const ok=okLL(la,lo);
-    upsertNode(String(ni.num),{name:sn,lat:ok?la:null,lon:ok?lo:null,last:new Date(),self:ni.num===bleMyNum});
+    const patch={name:sn,last:new Date(),self:ni.num===bleMyNum};
+    if(okLL(la,lo)){patch.lat=la;patch.lon=lo;}   // only set position when present; never wipe a known fix
+    upsertNode(String(ni.num),patch);
   });
   dev.events.onPositionPacket.subscribe(p=>{
     if(p.data&&Number.isFinite(p.data.latitudeI)&&Number.isFinite(p.data.longitudeI)){const la=p.data.latitudeI/1e7,lo=p.data.longitudeI/1e7;if(okLL(la,lo)){const n=nodes.get(String(p.from));if(n){n.lat=la;n.lon=lo;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}}
