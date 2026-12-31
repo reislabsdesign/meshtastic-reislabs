@@ -136,7 +136,7 @@ const telem=[], scans=[];
 const seenBssids=new Set();
 const nodes=new Map();                        // id -> {name,lat,lon,last,self}
 let source=null, demoTimer=null, map=null, heat=null, trackLine=null, youMarker=null;
-let bleDevice=null, blePoll=null, bleMyNum=null;
+let bleDevice=null, blePoll=null, bleMyNum=null, rfBuf=null;
 const nodeMarkers=new Map(); let rings=[];
 const $=id=>document.getElementById(id);
 const fmtTime=d=>d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -266,8 +266,11 @@ function parseCSV(t){const L=t.trim().split(/\r?\n/).filter(x=>x);if(!L.length)r
 function loadTelemCSV(t){const{rows}=parseCSV(t);let n=0;rows.forEach(r=>{if(r.bat_pct===undefined&&r.acc_x===undefined)return;addTelem({t:tRow(r.epoch),bat:r.bat_pct===''?null:+r.bat_pct,ax:r.acc_x===''?null:+r.acc_x,ay:r.acc_y===''?null:+r.acc_y,az:r.acc_z===''?null:+r.acc_z,lat:r.lat?+r.lat:null,lon:r.lon?+r.lon:null});n++;});return n;}
 function loadRfCSV(t){const{rows}=parseCSV(t);const m=new Map();rows.forEach(r=>{if(r.bssid===undefined)return;const k=(r.epoch||'')+'|'+(r.uptime_s||'');if(!m.has(k))m.set(k,{t:tRow(r.epoch),aps:[]});m.get(k).aps.push({bssid:r.bssid,ssid:r.ssid||'',rssi:+r.rssi,ch:+r.channel});});[...m.values()].forEach(addScan);return m.size;}
 function parseMessage(txt){txt=txt.trim();
+  if(/^RFB/i.test(txt)){rfBuf={t:new Date(),aps:[]};return true;}
+  if(/^RFE/i.test(txt)){if(rfBuf&&rfBuf.aps.length)addScan(rfBuf);rfBuf=null;return true;}
+  if(/^RF /i.test(txt)){if(!rfBuf)rfBuf={t:new Date(),aps:[]};txt.slice(3).split(';').forEach(e=>{e=e.trim();if(!e)return;const f=e.split(',');if(f.length>=3)rfBuf.aps.push({bssid:f[0],rssi:+f[1],ch:+f[2],ssid:(f[3]||'')});});return true;}
   if(/^Bat\b/i.test(txt)){const b=/Bat\s+(\d+)%/i.exec(txt),a=/Acc\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)\s+(-?\d+\.?\d*)/i.exec(txt),g=/GPS\s+(-?\d+\.\d+),(-?\d+\.\d+)/i.exec(txt);addTelem({t:new Date(),bat:b?+b[1]:null,ax:a?+a[1]:null,ay:a?+a[2]:null,az:a?+a[3]:null,lat:g?+g[1]:null,lon:g?+g[2]:null});return true;}
-  const w=/WiFi:\s*(\d+)\s*APs/i.exec(txt);if(w){log('Scan reply: '+w[1]+' APs (per-AP detail is on the SD card).');return true;}return false;}
+  const w=/WiFi:\s*(\d+)\s*APs/i.exec(txt);if(w){const n=+w[1];$('tAp').textContent=n;aptChart.data.labels.push(fmtTime(new Date()));aptChart.data.datasets[0].data.push(n);if(aptChart.data.labels.length>MAXPTS){aptChart.data.labels.shift();aptChart.data.datasets[0].data.shift();}aptChart.update();log('Scan: '+n+' APs (per-AP detail is on the SD card).');return true;}return false;}
 
 // ---------- demo ----------
 function demoScan(hot){const n=(hot?28:12)+Math.floor(Math.random()*12),aps=[];for(let i=0;i<n;i++){const b=Array.from({length:6},()=>('0'+Math.floor(Math.random()*256).toString(16)).slice(-2)).join(':');aps.push({bssid:b,ssid:Math.random()<.3?'':['HomeNet','Cafe_Guest','office5','NETGEAR','Pixel_hotspot'][Math.floor(Math.random()*5)],rssi:(hot?-30:-55)-Math.floor(Math.random()*45),ch:[1,6,11,36,44][Math.floor(Math.random()*5)]});}return aps;}
@@ -313,17 +316,14 @@ async function connectBLE(){
       if(p.data&&p.data.latitudeI){const n=nodes.get(String(p.from));if(n){n.lat=p.data.latitudeI/1e7;n.lon=p.data.longitudeI/1e7;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}
     });
     dev.events.onMessagePacket.subscribe(p=>{try{parseMessage(p.data);}catch(e){}});
+    // node streams telemetry + full RF on the private port (256)
+    dev.events.onPrivatePacket.subscribe(p=>{
+      if(!(p.from===bleMyNum||p.from===0))return;   // only the connected node's own stream
+      try{parseMessage(new TextDecoder().decode(p.data));}catch(e){}
+    });
     log('Connecting \u2014 configuring\u2026');
     await dev.configure();
-    log('Connected. Polling nodes for telemetry every 10s\u2026');
-    let scanTurn=false,idx=0;
-    blePoll=setInterval(()=>{
-      const names=[...new Set([...nodes.values()].map(n=>n.name).filter(Boolean))];
-      if(!names.length)return;
-      const name=names[idx%names.length];
-      dev.sendText(name+(scanTurn?' scan':' data')).catch(()=>{});
-      scanTurn=!scanTurn; if(!scanTurn)idx++;
-    },10000);
+    log('Connected. Live \u2014 streaming from node (telemetry + RF).');
   }catch(e){log('Bluetooth error: '+e.message);}
 }
 
