@@ -294,15 +294,14 @@ async function connectBLE(){
   if(!navigator.bluetooth){log('Web Bluetooth not available. Open the hosted https page in Chrome on Android or desktop.');return;}
   if(blePoll){clearInterval(blePoll);blePoll=null;}
   log('Loading Meshtastic library\u2026');
-  let core,tbt;
+  let lib;
   try{
-    core=await import('https://cdn.jsdelivr.net/npm/@meshtastic/core@2.6.7/+esm');
-    tbt=await import('https://cdn.jsdelivr.net/npm/@meshtastic/transport-web-bluetooth@0.1.5/+esm');
+    lib=await import('./meshtastic-bundle.js');
   }catch(e){log('Library load failed: '+e.message);return;}
   try{
     log('Pick your node in the Bluetooth dialog (PIN if asked: 123456)\u2026');
-    const transport=await tbt.TransportWebBluetooth.create();
-    const dev=new core.MeshDevice(transport); bleDevice=dev;
+    const transport=await lib.TransportWebBluetooth.create();
+    const dev=new lib.MeshDevice(transport); bleDevice=dev;
     stopDemo(); clearData(); setSource('ble');
     dev.events.onMyNodeInfo.subscribe(m=>{bleMyNum=m.myNodeNum;});
     dev.events.onNodeInfoPacket.subscribe(ni=>{
