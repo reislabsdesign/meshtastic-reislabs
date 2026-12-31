@@ -48,6 +48,7 @@ button:hover{border-color:var(--acc)}button.on{background:var(--acc);border-colo
   <button class="lbl">Load telemetry CSV<input type="file" id="telemFile" accept=".csv,text/csv"></button>
   <button class="lbl">Load RF CSV<input type="file" id="rfFile" accept=".csv,text/csv"></button>
   <button id="btBtn">&#128268; Connect Bluetooth</button>
+  <button id="scanBtn">&#128225; Scan RF</button>
   <button id="clearBtn">Clear</button>
   <span class="log" id="log">Load your SD-card CSVs, hit Demo, or connect over Bluetooth (Chrome, hosted page only).</span>
 </div>
@@ -321,7 +322,8 @@ async function connectBLE(){
     const transport=await lib.TransportWebBluetooth.createFromDevice(device);
     const dev=new lib.MeshDevice(transport); bleDevice=dev;
     wireDevice(dev);
-    await dev.configure();
+    // configure() sometimes never signals complete even though data already flows; cap the wait
+    await Promise.race([dev.configure().catch(()=>{}), new Promise(res=>setTimeout(res,8000))]);
   };
   const connectWithRetry=(tries,why)=>{
     log(why);
@@ -342,6 +344,15 @@ addEventListener('DOMContentLoaded',()=>{try{initMap();}catch(e){log('Map load i
 $('demoBtn').onclick=()=>demoTimer?stopDemo():startDemo();
 $('clearBtn').onclick=()=>{stopDemo();if(blePoll){clearInterval(blePoll);blePoll=null;}clearData();setSource(null);log('Cleared.');};
 $('btBtn').onclick=connectBLE;
+$('scanBtn').onclick=()=>{
+  if(!bleDevice){log('Connect Bluetooth first.');return;}
+  const self=bleMyNum!=null&&nodes.get(String(bleMyNum))?nodes.get(String(bleMyNum)).name:null;
+  const names=[...new Set([...nodes.values()].map(n=>n.name).filter(Boolean))];
+  const t=self||names[0];
+  if(!t){log('No node to scan yet \u2014 wait for it to appear.');return;}
+  bleDevice.sendText(t+' scan').catch(()=>{});
+  log('Requested RF scan from '+t+'\u2026 (expect a brief reconnect, then the AP table fills)');
+};
 $('telemFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadTelemCSV(r.result);setSource('csv');log('Loaded '+n+' telemetry rows from '+f.name+'.');};r.readAsText(f);};
 $('rfFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{stopDemo();const n=loadRfCSV(r.result);setSource('csv');log('Loaded '+n+' RF scans from '+f.name+'.');};r.readAsText(f);};
 addEventListener('resize',()=>{if(map)map.invalidateSize();});
