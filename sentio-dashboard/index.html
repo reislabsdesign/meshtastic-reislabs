@@ -169,10 +169,11 @@ function initMap(){
   map.on('zoomend',updateLabels);
   setTimeout(()=>map.invalidateSize(),300);
 }
-function latestFix(){for(let i=telem.length-1;i>=0;i--){const p=telem[i];if(p.lat&&p.lon&&!(p.lat===0&&p.lon===0))return p;}return null;}
+const okLL=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&!(a===0&&b===0);
+function latestFix(){for(let i=telem.length-1;i>=0;i--){const p=telem[i];if(okLL(p.lat,p.lon))return p;}return null;}
 function refreshMap(){
   if(!map)return;
-  const pts=telem.filter(p=>p.lat&&p.lon&&!(p.lat===0&&p.lon===0)).map(p=>[p.lat,p.lon]);
+  const pts=telem.filter(p=>okLL(p.lat,p.lon)).map(p=>[p.lat,p.lon]);
   if(trackLine)trackLine.remove();
   if(pts.length){trackLine=L.polyline(pts,{color:'#4da3ff',weight:2,opacity:.8}).addTo(map);}
   const you=latestFix();
@@ -182,7 +183,7 @@ function refreshMap(){
   }
   // heat from scans that have a position
   const hp=[];
-  scans.forEach(s=>{if(s.lat&&s.lon){const w=s.aps.reduce((a,ap)=>a+Math.min(1,Math.max(0,(ap.rssi+100)/70)),0);hp.push([s.lat,s.lon,Math.min(1,Math.max(.08,w/8))]);}});
+  scans.forEach(s=>{if(okLL(s.lat,s.lon)){const w=s.aps.reduce((a,ap)=>a+Math.min(1,Math.max(0,((Number(ap.rssi)||-100)+100)/70)),0);hp.push([s.lat,s.lon,Math.min(1,Math.max(.08,w/8))]);}});
   if(heat)heat.setLatLngs(hp);
   // range rings for strongest APs around you
   rings.forEach(r=>r.remove()); rings=[];
@@ -206,7 +207,7 @@ function refreshNodes(){
   const list=[...nodes.values()];
   if(you) list.unshift({name:'You',lat:you.lat,lon:you.lon,last:you.t,self:true});
   list.forEach(nd=>{
-    const hasFix=nd.lat&&nd.lon&&!(nd.lat===0&&nd.lon===0);
+    const hasFix=okLL(nd.lat,nd.lon);
     if(hasFix)known++;
     const tr=document.createElement('tr');
     const loc=hasFix?(nd.lat.toFixed(5)+', '+nd.lon.toFixed(5)):'<span class="unk">unknown</span>';
@@ -298,11 +299,13 @@ function wireDevice(dev){
   dev.events.onMyNodeInfo.subscribe(m=>{bleMyNum=m.myNodeNum;});
   dev.events.onNodeInfoPacket.subscribe(ni=>{
     const sn=ni.user&&ni.user.shortName?ni.user.shortName:('!'+(ni.num>>>0).toString(16)).slice(-4);
-    const hp=ni.position&&ni.position.latitudeI;
-    upsertNode(String(ni.num),{name:sn,lat:hp?ni.position.latitudeI/1e7:null,lon:hp?ni.position.longitudeI/1e7:null,last:new Date(),self:ni.num===bleMyNum});
+    const la=ni.position&&Number.isFinite(ni.position.latitudeI)?ni.position.latitudeI/1e7:null;
+    const lo=ni.position&&Number.isFinite(ni.position.longitudeI)?ni.position.longitudeI/1e7:null;
+    const ok=okLL(la,lo);
+    upsertNode(String(ni.num),{name:sn,lat:ok?la:null,lon:ok?lo:null,last:new Date(),self:ni.num===bleMyNum});
   });
   dev.events.onPositionPacket.subscribe(p=>{
-    if(p.data&&p.data.latitudeI){const n=nodes.get(String(p.from));if(n){n.lat=p.data.latitudeI/1e7;n.lon=p.data.longitudeI/1e7;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}
+    if(p.data&&Number.isFinite(p.data.latitudeI)&&Number.isFinite(p.data.longitudeI)){const la=p.data.latitudeI/1e7,lo=p.data.longitudeI/1e7;if(okLL(la,lo)){const n=nodes.get(String(p.from));if(n){n.lat=la;n.lon=lo;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}}
   });
   dev.events.onMessagePacket.subscribe(p=>{try{parseMessage(p.data);}catch(e){}});
   dev.events.onPrivatePacket.subscribe(p=>{if(!(p.from===bleMyNum||p.from===0))return;try{parseMessage(new TextDecoder().decode(p.data));}catch(e){}});
