@@ -136,7 +136,7 @@ const telem=[], scans=[];
 const seenBssids=new Set();
 const nodes=new Map();                        // id -> {name,lat,lon,last,self}
 let source=null, demoTimer=null, map=null, heat=null, trackLine=null, youMarker=null;
-let bleDevice=null, blePoll=null, bleMyNum=null, rfBuf=null;
+let bleDevice=null, blePoll=null, bleMyNum=null, rfBuf=null, bleDev=null, bleReconnecting=false;
 const nodeMarkers=new Map(); let rings=[];
 const $=id=>document.getElementById(id);
 const fmtTime=d=>d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -293,38 +293,48 @@ function clearData(){telem.length=0;scans.length=0;seenBssids.clear();nodes.clea
   ['tBat','tAcc','tGps','tAp','tNodes','tUpd'].forEach(id=>$(id).innerHTML='&ndash;');}
 
 // ---------- bluetooth ----------
+function wireDevice(dev){
+  dev.events.onMyNodeInfo.subscribe(m=>{bleMyNum=m.myNodeNum;});
+  dev.events.onNodeInfoPacket.subscribe(ni=>{
+    const sn=ni.user&&ni.user.shortName?ni.user.shortName:('!'+(ni.num>>>0).toString(16)).slice(-4);
+    const hp=ni.position&&ni.position.latitudeI;
+    upsertNode(String(ni.num),{name:sn,lat:hp?ni.position.latitudeI/1e7:null,lon:hp?ni.position.longitudeI/1e7:null,last:new Date(),self:ni.num===bleMyNum});
+  });
+  dev.events.onPositionPacket.subscribe(p=>{
+    if(p.data&&p.data.latitudeI){const n=nodes.get(String(p.from));if(n){n.lat=p.data.latitudeI/1e7;n.lon=p.data.longitudeI/1e7;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}
+  });
+  dev.events.onMessagePacket.subscribe(p=>{try{parseMessage(p.data);}catch(e){}});
+  dev.events.onPrivatePacket.subscribe(p=>{if(!(p.from===bleMyNum||p.from===0))return;try{parseMessage(new TextDecoder().decode(p.data));}catch(e){}});
+}
 async function connectBLE(){
-  if(!navigator.bluetooth){log('Web Bluetooth not available. Open the hosted https page in Chrome on Android or desktop.');return;}
+  if(!navigator.bluetooth){log('Web Bluetooth not available. Open the hosted https page in Chrome.');return;}
   if(blePoll){clearInterval(blePoll);blePoll=null;}
-  log('Loading Meshtastic library\u2026');
   let lib;
+  try{lib=await import('./meshtastic-bundle.js?t='+Date.now());}catch(e){log('Library load failed: '+e.message);return;}
+  let device;
   try{
-    lib=await import('./meshtastic-bundle.js?t='+Date.now());
-  }catch(e){log('Library load failed: '+e.message);return;}
-  try{
-    log('Pick your node in the Bluetooth dialog (PIN if asked: 123456)\u2026');
-    const transport=await lib.TransportWebBluetooth.create();
+    log('Pick your node (PIN if asked: 123456)\u2026');
+    device=await navigator.bluetooth.requestDevice({filters:[{services:[lib.TransportWebBluetooth.ServiceUuid]}]});
+  }catch(e){log('No node selected.');return;}
+  bleDev=device; stopDemo(); clearData(); setSource('ble');
+  const build=async()=>{
+    const transport=await lib.TransportWebBluetooth.createFromDevice(device);
     const dev=new lib.MeshDevice(transport); bleDevice=dev;
-    stopDemo(); clearData(); setSource('ble');
-    dev.events.onMyNodeInfo.subscribe(m=>{bleMyNum=m.myNodeNum;});
-    dev.events.onNodeInfoPacket.subscribe(ni=>{
-      const sn=ni.user&&ni.user.shortName?ni.user.shortName:('!'+(ni.num>>>0).toString(16)).slice(-4);
-      const hp=ni.position&&ni.position.latitudeI;
-      upsertNode(String(ni.num),{name:sn,lat:hp?ni.position.latitudeI/1e7:null,lon:hp?ni.position.longitudeI/1e7:null,last:new Date(),self:ni.num===bleMyNum});
-    });
-    dev.events.onPositionPacket.subscribe(p=>{
-      if(p.data&&p.data.latitudeI){const n=nodes.get(String(p.from));if(n){n.lat=p.data.latitudeI/1e7;n.lon=p.data.longitudeI/1e7;n.last=new Date();}try{refreshNodes();refreshMap();}catch(e){}}
-    });
-    dev.events.onMessagePacket.subscribe(p=>{try{parseMessage(p.data);}catch(e){}});
-    // node streams telemetry + full RF on the private port (256)
-    dev.events.onPrivatePacket.subscribe(p=>{
-      if(!(p.from===bleMyNum||p.from===0))return;   // only the connected node's own stream
-      try{parseMessage(new TextDecoder().decode(p.data));}catch(e){}
-    });
-    log('Connecting \u2014 configuring\u2026');
+    wireDevice(dev);
     await dev.configure();
-    log('Connected. Live \u2014 streaming from node (telemetry + RF).');
-  }catch(e){log('Bluetooth error: '+e.message);}
+  };
+  const connectWithRetry=(tries,why)=>{
+    log(why);
+    build().then(()=>{bleReconnecting=false;log('Connected. Live \u2014 streaming (auto-reconnects through RF scans).');})
+      .catch(()=>{ if(tries>0){ setTimeout(()=>connectWithRetry(tries-1,'Radio busy (RF scan) \u2014 retrying\u2026 '+tries),2500); }
+                   else { bleReconnecting=false; log('Could not connect \u2014 tap Connect Bluetooth to try again.'); } });
+  };
+  device.addEventListener('gattserverdisconnected',()=>{
+    if(bleReconnecting)return; bleReconnecting=true;
+    setTimeout(()=>connectWithRetry(10,'Link dropped (likely an RF scan) \u2014 reconnecting\u2026'),2500);
+  });
+  bleReconnecting=true;
+  connectWithRetry(8,'Connecting \u2014 configuring\u2026');
 }
 
 // ---------- wires ----------
